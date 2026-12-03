@@ -17,13 +17,13 @@ from .gui import AppWindow, GuiServices
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="csindex-local-gui")
-    parser.add_argument("--root", help="程序根目录；不得位于本机 C 盘")
+    parser.add_argument("--root", help="配置、数据及导出的默认根目录")
     parser.add_argument("--demo", action="store_true", help="离线演示界面状态，不访问官网")
     return parser
 
 
 def _services(root: Path) -> GuiServices:
-    """Use CLI's one authoritative non-C path validation and initialization."""
+    """Initialize the same configuration and database used by the CLI."""
 
     context = _load_context(root, initialize=True)
     client = CsindexClient(timeout_seconds=context.config.http_timeout_seconds)

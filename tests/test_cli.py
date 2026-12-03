@@ -78,72 +78,35 @@ def test_help_and_invalid_arguments_return_codes(cli_runner):
     assert invalid_result.exit_code == 2
 
 
-def test_c_drive_root_is_rejected_before_initialization(cli_runner):
-    result = cli_runner(["init", "--root", r"C:\csindex-local-test"])
-    assert result.exit_code == 2
-    assert "移到 E 盘或其他非 C 盘" in result.stderr
+def test_init_uses_relative_config_and_creates_data_in_selected_folder(cli_runner, tmp_path):
+    root = tmp_path / "桌面 测试" / "中证指数"
+    result = cli_runner(["init", "--root", str(root)])
+
+    assert result.exit_code == 0, result.stderr
+    config = AppConfig.load(root / "config.json")
+    assert config.data_dir == "data"
+    assert config.export_dir == "exports"
+    assert (root / "data" / "csindex.db").is_file()
+    assert (root / "exports").is_dir()
 
 
-@pytest.mark.parametrize(
-    "raw_path",
-    [
-        r"\\?\C:\csindex-local-test",
-        r"\\localhost\c$\csindex-local-test",
-        r"\\127.0.0.1\c$\csindex-local-test",
-        r"\\.\c$\csindex-local-test",
-        r"\\?\UNC\localhost\c$\csindex-local-test",
-    ],
-)
-def test_local_c_aliases_are_rejected(raw_path: str):
-    with pytest.raises(cli.CliUsageError, match="移到 E 盘或其他非 C 盘"):
-        cli._validate_storage_path(Path(raw_path), "程序根目录")
+def test_nuitka_onefile_uses_launcher_directory(monkeypatch: pytest.MonkeyPatch):
+    from types import SimpleNamespace
+
+    exe_dir = Path(r"C:\Users\测试用户\Desktop\中证指数")
+    monkeypatch.setattr(cli, "__compiled__", SimpleNamespace(containing_dir=str(exe_dir)), raising=False)
+    monkeypatch.setattr(cli.sys, "executable", r"C:\Temp\onefile_123\csindex.exe")
+
+    assert cli._source_root() == exe_dir.resolve()
 
 
-def test_remote_shares_are_not_mistaken_for_local_c_drive():
-    assert not cli._is_local_c_path(Path(r"\\remote-host\share\folder"))
-    assert not cli._is_local_c_path(Path(r"\\remote-host\c$\folder"))
-
-
-def test_nuitka_build_uses_real_executable_directory(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(cli, "__compiled__", object(), raising=False)
-    monkeypatch.setattr(cli.sys, "executable", r"E:\apps\csindex\csindex.exe")
-
-    assert cli._source_root() == Path(r"E:\apps\csindex")
-
-
-def test_non_python_executable_uses_real_executable_directory(monkeypatch: pytest.MonkeyPatch):
+def test_other_frozen_build_uses_executable_directory(monkeypatch: pytest.MonkeyPatch):
+    exe_dir = Path(r"E:\apps\csindex")
     monkeypatch.delattr(cli, "__compiled__", raising=False)
-    monkeypatch.setattr(cli.sys, "executable", r"E:\apps\csindex\csindex.exe")
+    monkeypatch.setattr(cli.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(cli.sys, "executable", str(exe_dir / "csindex.exe"))
 
-    assert cli._source_root() == Path(r"E:\apps\csindex")
-
-
-def test_c_drive_config_directories_are_rejected(cli_runner, tmp_path: Path):
-    config = AppConfig.default(tmp_path)
-    config.data_dir = r"C:\csindex-local-data"
-    config.save(tmp_path / "config.json")
-    result = cli_runner(["status", "--root", str(tmp_path)])
-    assert result.exit_code == 2
-    assert "数据目录位于 C 盘" in result.stderr
-
-
-def test_c_drive_explicit_export_is_rejected(cli_runner, initialized_app, monkeypatch):
-    class UnexpectedExporter:
-        def __init__(self, database):
-            raise AssertionError("C 盘输出路径应在创建导出器前被拒绝")
-
-    monkeypatch.setattr(cli, "ExcelExporter", UnexpectedExporter)
-    result = cli_runner(
-        [
-            "export",
-            "--scope",
-            "fixed:1",
-            "--output",
-            r"C:\csindex-local-export.xlsx",
-        ]
-    )
-    assert result.exit_code == 2
-    assert "导出文件位于 C 盘" in result.stderr
+    assert cli._source_root() == exe_dir.resolve()
 
 
 def test_status_missing_database_returns_four_without_creating_it(

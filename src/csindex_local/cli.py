@@ -10,14 +10,11 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 import hashlib
-import ipaddress
 import json
 import os
 from pathlib import Path
 import re
-import socket
 import sys
-from pathlib import PureWindowsPath
 from typing import Sequence
 
 from .config import AppConfig
@@ -67,13 +64,11 @@ class _Context:
 def _source_root() -> Path:
     """Locate the project directory in source mode or the executable folder."""
 
-    # Nuitka onefile exposes ``__compiled__`` but does not guarantee the
-    # PyInstaller-style ``sys.frozen`` flag.  ``__file__`` points into its
-    # temporary extraction directory, so packaged builds must use the real
-    # executable location.
-    executable_name = Path(sys.executable).name.casefold()
-    running_from_python = executable_name in {"python.exe", "pythonw.exe", "py.exe"}
-    if getattr(sys, "frozen", False) or not running_from_python or "__compiled__" in globals():
+    # In Nuitka onefile the unpacked executable can live in %TEMP%.
+    compiled = globals().get("__compiled__")
+    if compiled is not None:
+        return Path(compiled.containing_dir).resolve()
+    if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     # cli.py lives below <project>/src/csindex_local.
     return Path(__file__).resolve().parents[2]
@@ -81,76 +76,12 @@ def _source_root() -> Path:
 
 def _resolve_root(value: str | os.PathLike[str] | None) -> Path:
     if value is not None:
-        return _validate_storage_path(Path(value).expanduser().resolve(), "程序根目录")
+        return Path(value).expanduser().resolve()
     for name in ROOT_ENV_VARS:
         configured = os.environ.get(name)
         if configured:
-            return _validate_storage_path(
-                Path(configured).expanduser().resolve(), "程序根目录"
-            )
-    return _validate_storage_path(_source_root(), "程序根目录")
-
-
-def _validate_storage_path(path: Path, label: str) -> Path:
-    """Reject local C-drive paths, including Windows alias spellings.
-
-    ``Path.drive`` alone is insufficient for extended paths and UNC
-    administrative shares.  Parse with ``PureWindowsPath`` so this guard
-    remains explicit and stable even when a path does not exist yet.
-    """
-
-    if _is_local_c_path(path):
-        raise CliUsageError(
-            f"{label}位于 C 盘: {path}。请将程序/路径移到 E 盘或其他非 C 盘后重试。"
-        )
-    return path
-
-
-def _is_local_c_path(path: Path) -> bool:
-    raw = str(path).replace("/", "\\")
-    drive = PureWindowsPath(raw).drive
-    upper_drive = drive.upper()
-    if upper_drive == "C:":
-        return True
-
-    # Extended drive paths: \\?\C:\... and device-style \\.\C:\....
-    for prefix in ("\\\\?\\", "\\\\.\\"):
-        if upper_drive.startswith(prefix.upper()):
-            tail = upper_drive[len(prefix) :]
-            if tail == "C:":
-                return True
-            if tail == "C$" or tail.startswith("C$\\"):
-                return prefix == "\\\\.\\"
-            if tail.startswith("UNC\\"):
-                return _is_local_c_unc(tail[4:].split("\\", 2))
-            return False
-
-    # Standard or extended UNC path.  Only this machine's C$ share is local;
-    # remote hosts and their ordinary shares remain valid storage locations.
-    if upper_drive.startswith("\\\\"):
-        return _is_local_c_unc(upper_drive.lstrip("\\").split("\\", 2))
-    return False
-
-
-def _is_local_c_unc(parts: list[str]) -> bool:
-    if len(parts) < 2 or parts[1].upper() != "C$":
-        return False
-    host = parts[0].strip("[]").rstrip(".").casefold()
-    aliases = {
-        ".",
-        "localhost",
-        socket.gethostname().rstrip(".").casefold(),
-        socket.getfqdn().rstrip(".").casefold(),
-    }
-    computer_name = os.environ.get("COMPUTERNAME")
-    if computer_name:
-        aliases.add(computer_name.rstrip(".").casefold())
-    if host in aliases:
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+            return Path(configured).expanduser().resolve()
+    return _source_root()
 
 
 def _database_path(config: AppConfig) -> Path:
@@ -158,33 +89,19 @@ def _database_path(config: AppConfig) -> Path:
 
 
 def _load_context(root: Path, *, initialize: bool = False) -> _Context:
-    root = _validate_storage_path(root.resolve(), "程序根目录")
+    root = root.resolve()
     config_path = root / "config.json"
     if not config_path.exists():
         if not initialize:
             raise CliUsageError(f"配置文件不存在: {config_path}")
-        config = AppConfig.default(root)
+        config = AppConfig.default(Path("."))
         config.save(config_path)
     else:
         config = AppConfig.load(config_path)
     # Hand-written configs may use relative data/export directories. Resolve
     # them against the injected application root instead of the caller's CWD.
-    data_dir = Path(config.data_dir)
-    export_dir = Path(config.export_dir)
-    # Check drive-qualified relative Windows paths (for example C:folder)
-    # before joining them to the application root.
-    _validate_storage_path(data_dir, "数据目录")
-    _validate_storage_path(export_dir, "导出目录")
-    if not data_dir.is_absolute():
-        config.data_dir = str(root / data_dir)
-    if not export_dir.is_absolute():
-        config.export_dir = str(root / export_dir)
-    config.data_dir = str(
-        _validate_storage_path(Path(config.data_dir).expanduser().resolve(), "数据目录")
-    )
-    config.export_dir = str(
-        _validate_storage_path(Path(config.export_dir).expanduser().resolve(), "导出目录")
-    )
+    config.data_dir = str((root / Path(config.data_dir).expanduser()).resolve())
+    config.export_dir = str((root / Path(config.export_dir).expanduser()).resolve())
     if initialize:
         config.ensure_directories()
     database = Database(_database_path(config))
@@ -370,14 +287,12 @@ def _export(context: _Context, raw_scope: str, sort: str, limit: str, output: st
     _, scope_id, _ = _scope_selection(raw_scope, context.root)
     ranking_limit = None if limit == "all" else int(limit)
     raw_output = Path(output).expanduser() if output else None
-    if raw_output is not None:
-        _validate_storage_path(raw_output, "导出文件")
     output_path = (
         (raw_output if raw_output.is_absolute() else context.root / raw_output)
         if raw_output is not None
         else Path(context.config.export_dir) / f"{scope_id.replace(':', '_')}_{sort}.xlsx"
     )
-    output_path = _validate_storage_path(output_path.expanduser().resolve(), "导出文件")
+    output_path = output_path.resolve()
     exported = ExcelExporter(context.database).export(scope_id, output_path, ranking_limit)
     print(f"已导出: {exported}")
     return 0

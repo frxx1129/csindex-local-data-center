@@ -60,7 +60,8 @@ $ScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectRoot = (Resolve-Path (Join-Path $ScriptRoot "..")).Path
 $ProjectPath = Assert-NotLocalCDrive -Path ([System.IO.Path]::GetFullPath($ProjectRoot)) -Label "Project root"
 $ProjectParent = Assert-NotLocalCDrive -Path (Split-Path -Parent $ProjectPath) -Label "Project parent"
-$WorkspaceName = "csindex-local-nuitka-work"
+$Version = "1.0.1"
+$WorkspaceName = "csindex-local-nuitka-work-$Version"
 $AsciiWorkspace = Assert-NotLocalCDrive -Path (Join-Path $ProjectParent $WorkspaceName) -Label "ASCII build workspace"
 Assert-AsciiPath -Path $AsciiWorkspace -Label "ASCII build workspace" | Out-Null
 if ((Split-Path -Leaf $AsciiWorkspace) -ne $WorkspaceName) {
@@ -70,20 +71,22 @@ if ((Split-Path -Leaf $AsciiWorkspace) -ne $WorkspaceName) {
 $BuildRoot = Join-Path $AsciiWorkspace "build"
 $TempRoot = Join-Path $BuildRoot "temp"
 $CacheRoot = Join-Path $BuildRoot "cache"
+# Tool downloads must survive cleanup of the versioned build workspace.
+$DownloadsRoot = Join-Path $ProjectParent "csindex-local-nuitka-downloads"
 $NuitkaRoot = Join-Path $BuildRoot "nuitka"
 $SourceCopyRoot = Join-Path $AsciiWorkspace "source"
-$DistRoot = Join-Path $ProjectPath "dist"
-$ReleaseRoot = Join-Path $ProjectPath "release"
+$DistRoot = Join-Path $ProjectPath "dist\v$Version"
+$ReleaseRoot = Join-Path $ProjectPath "release\v$Version"
 $AppName = Decode-Utf8 "5Lit6K+B5oyH5pWw5pys5Zyw5pWw5o2u5Lit5b+D"
 $ReleaseAppRoot = Join-Path $ReleaseRoot $AppName
-$ZipPath = Join-Path $ReleaseRoot "$AppName.zip"
+$ZipPath = Join-Path $ReleaseRoot "$AppName-v$Version.zip"
 $ExeName = Decode-Utf8 "5Lit6K+B5oyH5pWw5pys5Zyw5pWw5o2u5Lit5b+DLmV4ZQ=="
 $ExePath = Join-Path $DistRoot $ExeName
 
 Set-Location $ProjectPath
 Remove-VerifiedDirectory -Path $AsciiWorkspace -AllowedParent $ProjectParent -Label "ASCII build workspace"
 
-$null = New-Item -ItemType Directory -Force $TempRoot, $CacheRoot, $NuitkaRoot, $SourceCopyRoot, $DistRoot, $ReleaseAppRoot
+$null = New-Item -ItemType Directory -Force $TempRoot, $CacheRoot, $DownloadsRoot, $NuitkaRoot, $SourceCopyRoot, $DistRoot, $ReleaseAppRoot
 Copy-Item -LiteralPath (Join-Path $ProjectPath "src") -Destination $SourceCopyRoot -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $ProjectPath "README.md") -Destination $SourceCopyRoot -Force
 Copy-Item -LiteralPath (Join-Path $ProjectPath "config.example.json") -Destination $SourceCopyRoot -Force
@@ -93,6 +96,7 @@ $env:TEMP = $TempRoot
 $env:TMP = $TempRoot
 $env:PYTHONPYCACHEPREFIX = Join-Path $CacheRoot "pycache"
 $env:NUITKA_CACHE_DIR = Join-Path $CacheRoot "nuitka-cache"
+$env:NUITKA_CACHE_DIR_DOWNLOADS = $DownloadsRoot
 $env:PYTHONUTF8 = "1"
 $env:PYTHONIOENCODING = "utf-8"
 
@@ -143,7 +147,10 @@ Copy-Item -LiteralPath (Join-Path $ProjectPath "config.example.json") -Destinati
 if (Test-Path -LiteralPath $ZipPath) {
     Remove-Item -LiteralPath $ZipPath -Force
 }
-Compress-Archive -LiteralPath $ReleaseAppRoot -DestinationPath $ZipPath -CompressionLevel Optimal
+$ReleaseFiles = @($ExeName, "README.md", "config.example.json") | ForEach-Object {
+    Join-Path $ReleaseAppRoot $_
+}
+Compress-Archive -LiteralPath $ReleaseFiles -DestinationPath $ZipPath -CompressionLevel Optimal
 
 $Hash = Get-FileHash -Algorithm SHA256 -LiteralPath $ExePath
 $Size = (Get-Item -LiteralPath $ExePath).Length
